@@ -101,6 +101,9 @@ func Unmarshal(data []byte, message proto.Message) error {
 func (o UnmarshalOptions) Unmarshal(data []byte, message proto.Message) error {
 	var yamlFile yaml.Node
 	if err := yaml.Unmarshal(data, &yamlFile); err != nil {
+		if o.Path != "" {
+			return fmt.Errorf("%s: %w", o.Path, err)
+		}
 		return err
 	}
 	if err := o.unmarshalNode(&yamlFile, message, data); err != nil {
