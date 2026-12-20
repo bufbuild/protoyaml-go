@@ -159,6 +159,33 @@ func TestExtension(t *testing.T) {
 	require.Equal(t, "hi", proto.GetExtension(actual, testv1.E_P2TStringExt))
 }
 
+func TestUnmarshalErrorWithYAMLLineBreaks(t *testing.T) {
+	t.Parallel()
+
+	for _, testCase := range []struct {
+		name string
+		sep  string
+	}{
+		{name: "cr", sep: "\r"},
+		{name: "crlf", sep: "\r\n"},
+		{name: "nel", sep: "\u0085"},
+		{name: "line_separator", sep: "\u2028"},
+		{name: "paragraph_separator", sep: "\u2029"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			input := []byte("name: \"foobar\"" + testCase.sep + "unknown_field: 2" + testCase.sep)
+			actual := &testv1.EditionsTest{}
+			err := UnmarshalOptions{Path: "test.yaml"}.Unmarshal(input, actual)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "test.yaml:2:1")
+			assert.Contains(t, err.Error(), "unknown_field: 2\n")
+			assert.NotContains(t, err.Error(), "\r")
+		})
+	}
+}
+
 func TestEditions(t *testing.T) {
 	t.Parallel()
 

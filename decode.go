@@ -168,7 +168,7 @@ func (o UnmarshalOptions) unmarshalNode(node *yaml.Node, message proto.Message, 
 	unm := &unmarshaler{
 		options:   o,
 		validator: o.Validator,
-		lines:     strings.Split(string(data), "\n"),
+		lines:     splitYAMLLines(string(data)),
 	}
 
 	// Unwrap the document node
@@ -215,11 +215,15 @@ type unmarshaler struct {
 }
 
 func (u *unmarshaler) addError(node *yaml.Node, err error) {
+	var line string
+	if node != nil && node.Line > 0 && node.Line <= len(u.lines) {
+		line = u.lines[node.Line-1]
+	}
 	u.errors = append(u.errors, &nodeError{
 		Path:  u.options.Path,
 		Node:  node,
 		cause: err,
-		line:  u.lines[node.Line-1],
+		line:  line,
 	})
 }
 func (u *unmarshaler) addErrorf(node *yaml.Node, format string, args ...any) {
