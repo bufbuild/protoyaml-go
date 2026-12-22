@@ -17,6 +17,7 @@ package protoyaml
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
 	"buf.build/go/protovalidate"
@@ -47,6 +48,33 @@ func (n *nodeError) Error() string {
 		fmt.Fprintf(&result, "%s | %s\n", lineNum, marker)
 	}
 	return result.String()
+}
+
+// splitYAMLLines splits input on all line breaks recognized by yaml.v3
+// (\r\n, \r, \n, U+0085 NEL, U+2028 LS, U+2029 PS) so line numbers match
+// yaml.Node.Line without trailing carriage returns or out-of-range lookups.
+func splitYAMLLines(data string) []string {
+	var lines []string
+	start := 0
+	for i := 0; i < len(data); {
+		char, size := utf8.DecodeRuneInString(data[i:])
+		switch char {
+		case '\r':
+			lines = append(lines, data[start:i])
+			i += size
+			if i < len(data) && data[i] == '\n' {
+				i++
+			}
+			start = i
+		case '\n', '\u0085', '\u2028', '\u2029':
+			lines = append(lines, data[start:i])
+			i += size
+			start = i
+		default:
+			i += size
+		}
+	}
+	return append(lines, data[start:])
 }
 
 // violationError is singe validation violation.
