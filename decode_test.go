@@ -15,6 +15,7 @@
 package protoyaml
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -58,6 +59,19 @@ func (t *testCustomUnmarshaler) Unmarshal(node *yaml.Node, msg proto.Message) (b
 		return true, nil
 	}
 	return false, nil
+}
+
+func TestUnmarshalSyntaxErrorPath(t *testing.T) {
+	t.Parallel()
+	data := []byte("seconds: [1\n")
+	syntaxErr := yaml.Unmarshal(data, &yaml.Node{})
+	require.Error(t, syntaxErr)
+	require.EqualError(t, Unmarshal(data, &durationpb.Duration{}), syntaxErr.Error())
+
+	options := UnmarshalOptions{Path: "config.yaml"}
+	err := options.Unmarshal(data, &durationpb.Duration{})
+	require.EqualError(t, err, "config.yaml: "+syntaxErr.Error())
+	require.EqualError(t, errors.Unwrap(err), syntaxErr.Error())
 }
 
 func TestCustomUnmarshal(t *testing.T) {
