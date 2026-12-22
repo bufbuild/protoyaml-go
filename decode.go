@@ -216,7 +216,7 @@ type unmarshaler struct {
 
 func (u *unmarshaler) addError(node *yaml.Node, err error) {
 	var line string
-	if node != nil && node.Line > 0 && node.Line <= len(u.lines) {
+	if node.Line > 0 && node.Line <= len(u.lines) {
 		line = u.lines[node.Line-1]
 	}
 	u.errors = append(u.errors, &nodeError{
