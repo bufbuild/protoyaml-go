@@ -116,6 +116,7 @@ func TestParseDuration(t *testing.T) {
 		{Input: "-9223372036854775809s", ErrMsg: "out of range"},
 		{Input: "18446744073709551615s", ErrMsg: "out of range"},
 		{Input: "18446744073709551616s", ErrMsg: "overflow"},
+		{Input: "30000000000000000000ns", ErrMsg: "overflow"},
 		{Input: "0"},
 		{Input: "0s"},
 		{Input: "-0s"},

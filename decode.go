@@ -1465,11 +1465,11 @@ func leadingInt(str string) (result uint64, rem string, pre bool, err error) {
 		if c < '0' || c > '9' {
 			break
 		}
-		newResult := result*10 + uint64(c-'0')
-		if newResult < result {
+		digit := uint64(c - '0')
+		if result > (math.MaxUint64-digit)/10 {
 			return 0, str, i > 0, errors.New("integer overflow")
 		}
-		result = newResult
+		result = result*10 + digit
 	}
 	return result, str[i:], i > 0, nil
 }
