@@ -312,3 +312,12 @@ values:
 	require.NoError(t, Unmarshal([]byte("map_int32_string: {1: updated}"), first))
 	assert.Equal(t, map[int32]string{1: "updated", 2: "other"}, first.GetMapInt32String())
 }
+
+func TestUnmarshalInvalidMapKeyAndValue(t *testing.T) {
+	t.Parallel()
+	actual := &proto3.TestAllTypes{MapBoolBool: map[bool]bool{false: true}}
+	err := UnmarshalOptions{Path: "test.yaml"}.Unmarshal([]byte("map_bool_bool: {x: y}"), actual)
+	require.ErrorContains(t, err, `test.yaml:1:17 expected bool, got "x"`)
+	require.ErrorContains(t, err, `test.yaml:1:20 expected bool, got "y"`)
+	assert.Equal(t, map[bool]bool{false: true}, actual.GetMapBoolBool())
+}

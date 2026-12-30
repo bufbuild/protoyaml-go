@@ -679,25 +679,29 @@ func (u *unmarshaler) unmarshalMap(node *yaml.Node, field protoreflect.FieldDesc
 		valueNode := node.Content[i]
 		before := len(u.errors)
 		mapKey, ok := u.unmarshalScalar(keyNode, mapKeyField, true)
-		if !ok || len(u.errors) != before {
-			continue
+		validKey := ok && len(u.errors) == before
+		if validKey {
+			if seen[mapKey.Interface()] {
+				u.addErrorf(keyNode, "duplicate map key %q", keyNode.Value)
+				continue
+			}
+			seen[mapKey.Interface()] = true
 		}
-		if seen[mapKey.Interface()] {
-			u.addErrorf(keyNode, "duplicate map key %q", keyNode.Value)
-			continue
-		}
-		seen[mapKey.Interface()] = true
+
+		// Decode the value even for an invalid key so both errors are reported.
+		var mapValue protoreflect.Value
 		switch mapValueField.Kind() {
 		case protoreflect.MessageKind, protoreflect.GroupKind:
-			mapValue := mapVal.NewValue()
+			mapValue = mapVal.NewValue()
 			u.unmarshalMessage(valueNode, mapValue.Message().Interface(), false)
-			mapVal.Set(mapKey.MapKey(), mapValue)
 		default:
-			val, ok := u.unmarshalScalar(valueNode, mapValueField, false)
+			mapValue, ok = u.unmarshalScalar(valueNode, mapValueField, false)
 			if !ok {
 				continue
 			}
-			mapVal.Set(mapKey.MapKey(), val)
+		}
+		if validKey {
+			mapVal.Set(mapKey.MapKey(), mapValue)
 		}
 	}
 }
