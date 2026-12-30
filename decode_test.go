@@ -20,6 +20,7 @@ import (
 	"time"
 
 	testv1 "buf.build/go/protoyaml/internal/gen/proto/buf/protoyaml/test/v1"
+	"buf.build/go/protoyaml/internal/gen/proto/bufext/cel/expr/conformance/proto3"
 	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -240,4 +241,83 @@ values:
 	}.Unmarshal(data, actual)
 	require.NoError(t, err)
 	require.Equal(t, "hi", actual.GetValues()[0].GetOneofStringValue())
+}
+
+func TestUnmarshalDocuments(t *testing.T) {
+	t.Parallel()
+	for _, input := range []string{"", "# comment\n", "---\n{}\n...\n# comment\n"} {
+		require.NoError(t, Unmarshal([]byte(input), &proto3.TestAllTypes{}))
+	}
+	for _, second := range []string{"single_string: x", "", "null"} {
+		input := []byte("single_int32: 1\n---\n" + second)
+		err := UnmarshalOptions{Path: "test.yaml"}.Unmarshal(input, &proto3.TestAllTypes{})
+		assert.ErrorContains(t, err, "test.yaml:2:1 unexpected second YAML document")
+	}
+	require.Error(t, Unmarshal([]byte("{}\n---\n["), &proto3.TestAllTypes{}))
+	require.ErrorContains(t, Unmarshal(nil, &testv1.EditionsTest{}), "required field")
+}
+
+func TestUnmarshalDuplicateKeys(t *testing.T) {
+	t.Parallel()
+	for _, testCase := range []struct {
+		input string
+		want  string
+	}{
+		{"single_int32: 1\nsingle_int32: 2", `test.yaml:2:1 duplicate field "single_int32"`},
+		{"single_int32: 0\nsingleInt32: 2", `duplicate field "singleInt32"`},
+		{"singleInt32: 1\n1: 2", `duplicate field "1"`},
+		{"single_timestamp: null\nsingleTimestamp: null", `duplicate field "singleTimestamp"`},
+		{"repeated_int32: []\nrepeated_int32: [1]", `duplicate field "repeated_int32"`},
+		{"standalone_message: {bb: 1, bb: 2}", `duplicate field "bb"`},
+		{"map_int32_string: {1: a, 0x1: b}", `duplicate map key "0x1"`},
+		{"single_value: [{k: 1, k: 2}]", `duplicate map key "k"`},
+		{`single_any: {"@type": google.protobuf.Value, "@type": google.protobuf.Value, value: 1}`, `duplicate field "@type"`},
+		{`single_any: {"@type": google.protobuf.Value, value: 1, value: 2}`, `duplicate field "value"`},
+	} {
+		t.Run(testCase.input, func(t *testing.T) {
+			t.Parallel()
+			for _, discard := range []bool{false, true} {
+				options := UnmarshalOptions{Path: "test.yaml", DiscardUnknown: discard}
+				err := options.Unmarshal([]byte(testCase.input), &proto3.TestAllTypes{})
+				require.ErrorContains(t, err, testCase.want)
+			}
+		})
+	}
+}
+
+func TestUnmarshalKeyScope(t *testing.T) {
+	t.Parallel()
+	input := []byte(`---
+unknown: 1
+unknown: 2
+values:
+  - single_int32: 1
+    single_string: "---"
+    repeated_int32: [1, 1]
+    map_int32_string: {1: new, 2: other}
+  - singleInt32: 2
+...
+# trailing comment
+`)
+	actual := &testv1.Proto3Test{}
+	require.ErrorContains(t, Unmarshal(input, actual), "unknown field")
+	actual = &testv1.Proto3Test{}
+	require.NoError(t, UnmarshalOptions{DiscardUnknown: true}.Unmarshal(input, actual))
+	require.Len(t, actual.GetValues(), 2)
+	first := actual.GetValues()[0]
+	assert.Equal(t, int32(1), first.GetSingleInt32())
+	assert.Equal(t, "---", first.GetSingleString())
+	assert.Equal(t, []int32{1, 1}, first.GetRepeatedInt32())
+	assert.Equal(t, int32(2), actual.GetValues()[1].GetSingleInt32())
+	require.NoError(t, Unmarshal([]byte("map_int32_string: {1: updated}"), first))
+	assert.Equal(t, map[int32]string{1: "updated", 2: "other"}, first.GetMapInt32String())
+}
+
+func TestUnmarshalInvalidMapKeyAndValue(t *testing.T) {
+	t.Parallel()
+	actual := &proto3.TestAllTypes{MapBoolBool: map[bool]bool{false: true}}
+	err := UnmarshalOptions{Path: "test.yaml"}.Unmarshal([]byte("map_bool_bool: {x: y}"), actual)
+	require.ErrorContains(t, err, `test.yaml:1:17 expected bool, got "x"`)
+	require.ErrorContains(t, err, `test.yaml:1:20 expected bool, got "y"`)
+	assert.Equal(t, map[bool]bool{false: true}, actual.GetMapBoolBool())
 }

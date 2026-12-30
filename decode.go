@@ -15,9 +15,11 @@
 package protoyaml
 
 import (
+	"bytes"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"math/big"
 	"strconv"
@@ -92,18 +94,14 @@ type CustomUnmarshaler interface {
 	Unmarshal(node *yaml.Node, message proto.Message) (bool, error)
 }
 
-// Unmarshal a Protobuf message from the given YAML data.
+// Unmarshal a Protobuf message from a single YAML document.
 func Unmarshal(data []byte, message proto.Message) error {
 	return (UnmarshalOptions{}).Unmarshal(data, message)
 }
 
-// Unmarshal a Protobuf message from the given YAML data.
+// Unmarshal a Protobuf message from a single YAML document.
 func (o UnmarshalOptions) Unmarshal(data []byte, message proto.Message) error {
-	var yamlFile yaml.Node
-	if err := yaml.Unmarshal(data, &yamlFile); err != nil {
-		return err
-	}
-	if err := o.unmarshalNode(&yamlFile, message, data); err != nil {
+	if err := o.unmarshalDocument(data, message); err != nil {
 		return err
 	}
 	if !o.AllowPartial {
@@ -161,9 +159,14 @@ func ParseDuration(str string) (*durationpb.Duration, error) {
 	return result, nil
 }
 
-func (o UnmarshalOptions) unmarshalNode(node *yaml.Node, message proto.Message, data []byte) error {
-	if node.Kind == 0 {
-		return nil
+func (o UnmarshalOptions) unmarshalDocument(data []byte, message proto.Message) error {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	var doc yaml.Node
+	if err := decoder.Decode(&doc); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return err
 	}
 	unm := &unmarshaler{
 		options:   o,
@@ -171,14 +174,18 @@ func (o UnmarshalOptions) unmarshalNode(node *yaml.Node, message proto.Message, 
 		lines:     splitYAMLLines(string(data)),
 	}
 
-	// Unwrap the document node
-	if node.Kind == yaml.DocumentNode {
-		if len(node.Content) != 1 {
-			return errors.New("expected exactly one node in document")
-		}
-		node = node.Content[0]
+	var extra yaml.Node
+	if err := decoder.Decode(&extra); err == nil {
+		unm.addErrorf(&extra, "unexpected second YAML document")
+		return errors.Join(unm.errors...)
+	} else if !errors.Is(err, io.EOF) {
+		return err
 	}
 
+	if len(doc.Content) != 1 {
+		return errors.New("expected exactly one node in document")
+	}
+	node := doc.Content[0]
 	unm.unmarshalMessage(node, message, false)
 	if unm.validator != nil {
 		err := unm.validator.Validate(message)
@@ -245,16 +252,22 @@ func (u *unmarshaler) checkTag(node *yaml.Node, expected string) {
 }
 
 func (u *unmarshaler) findAnyTypeURL(node *yaml.Node) string {
-	typeURL := ""
+	var typeNode *yaml.Node
 	for i := 1; i < len(node.Content); i += 2 {
 		keyNode := node.Content[i-1]
-		valueNode := node.Content[i]
-		if keyNode.Value == atTypeFieldName && u.checkKind(valueNode, yaml.ScalarNode) {
-			typeURL = valueNode.Value
-			break
+		if keyNode.Value != atTypeFieldName {
+			continue
 		}
+		if typeNode != nil {
+			u.addErrorf(keyNode, "duplicate field %q", keyNode.Value)
+			continue
+		}
+		typeNode = node.Content[i]
 	}
-	return typeURL
+	if typeNode == nil || !u.checkKind(typeNode, yaml.ScalarNode) {
+		return ""
+	}
+	return typeNode.Value
 }
 
 func (u *unmarshaler) resolveAnyType(typeURL string) (protoreflect.MessageType, error) {
@@ -660,24 +673,35 @@ func (u *unmarshaler) unmarshalMap(node *yaml.Node, field protoreflect.FieldDesc
 	}
 	mapKeyField := field.MapKey()
 	mapValueField := field.MapValue()
+	seen := make(map[any]bool)
 	for i := 1; i < len(node.Content); i += 2 {
 		keyNode := node.Content[i-1]
 		valueNode := node.Content[i]
+		before := len(u.errors)
 		mapKey, ok := u.unmarshalScalar(keyNode, mapKeyField, true)
-		if !ok {
-			continue
+		validKey := ok && len(u.errors) == before
+		if validKey {
+			if seen[mapKey.Interface()] {
+				u.addErrorf(keyNode, "duplicate map key %q", keyNode.Value)
+				continue
+			}
+			seen[mapKey.Interface()] = true
 		}
+
+		// Decode the value even for an invalid key so both errors are reported.
+		var mapValue protoreflect.Value
 		switch mapValueField.Kind() {
 		case protoreflect.MessageKind, protoreflect.GroupKind:
-			mapValue := mapVal.NewValue()
+			mapValue = mapVal.NewValue()
 			u.unmarshalMessage(valueNode, mapValue.Message().Interface(), false)
-			mapVal.Set(mapKey.MapKey(), mapValue)
 		default:
-			val, ok := u.unmarshalScalar(valueNode, mapValueField, false)
+			mapValue, ok = u.unmarshalScalar(valueNode, mapValueField, false)
 			if !ok {
 				continue
 			}
-			mapVal.Set(mapKey.MapKey(), val)
+		}
+		if validKey {
+			mapVal.Set(mapKey.MapKey(), mapValue)
 		}
 	}
 }
@@ -700,6 +724,10 @@ func (u *unmarshaler) findNodeForCustom(node *yaml.Node, forAny bool) *yaml.Node
 		keyNode := node.Content[i-1]
 		switch keyNode.Value {
 		case "value":
+			if valueNode != nil {
+				u.addErrorf(keyNode, "duplicate field %q", keyNode.Value)
+				continue
+			}
 			valueNode = node.Content[i]
 		case atTypeFieldName:
 			continue // Skip the @type field for Any messages
@@ -745,7 +773,8 @@ func (u *unmarshaler) unmarshalMessage(node *yaml.Node, message proto.Message, f
 }
 
 func (u *unmarshaler) unmarshalMessageFields(node *yaml.Node, message proto.Message, forAny bool) {
-	// Decode the fields
+	// JSON names, text names and field numbers can refer to the same field.
+	seen := make(map[protoreflect.FieldNumber]bool)
 	msgDesc := message.ProtoReflect().Descriptor()
 	for i := 0; i < len(node.Content); i += 2 {
 		keyNode := node.Content[i]
@@ -777,9 +806,13 @@ func (u *unmarshaler) unmarshalMessageFields(node *yaml.Node, message proto.Mess
 			}
 		case err != nil:
 			u.addError(keyNode, err)
+		case seen[field.Number()]:
+			u.addErrorf(keyNode, "duplicate field %q", key)
 		default:
-			valueNode := node.Content[i+1]
-			u.unmarshalField(valueNode, field, message)
+			// Keep collecting diagnostics from later values if decoding failed.
+			before := len(u.errors)
+			u.unmarshalField(node.Content[i+1], field, message)
+			seen[field.Number()] = len(u.errors) == before
 		}
 	}
 }
@@ -1054,12 +1087,19 @@ func (u *unmarshaler) unmarshalStruct(
 	node *yaml.Node,
 	message *structpb.Struct,
 ) {
+	seen := make(map[string]bool)
 	for i := 1; i < len(node.Content); i += 2 {
 		keyNode := node.Content[i-1]
 		// Validate the key.
 		if !u.checkKind(keyNode, yaml.ScalarNode) {
 			continue
 		}
+
+		if seen[keyNode.Value] {
+			u.addErrorf(keyNode, "duplicate map key %q", keyNode.Value)
+			continue
+		}
+		seen[keyNode.Value] = true
 
 		// Unmarshal the value.
 		valueNode := node.Content[i]
